@@ -1,0 +1,27 @@
+$EXEC
+${==========================================================================}
+${ LTX-MAKE.TEXT -- build LisaTeachText: compile, link, put the Obj and    }
+${ ICON files in place as tool 419329, compile the phrase file.  THEN run  }
+${ LTX/INSTALL (R <LTX/INSTALL).  Same two-exec recipe as LFT-MAKE.        }
+${                                                                          }
+${ 419329: assigned 03-Dec-2026 (TOOL_NUMBERS.txt).  The number appears    }
+${ only in this file and in LTX/INSTALL.                                   }
+${                                                                          }
+${ LTX/ICON.BIN must be on the disk before this runs.                      }
+${==========================================================================}
+$SUBMIT LTX/COMP
+$SUBMIT LTX/LINK
+${                                                                          }
+F{ilemgr}D{elete}~{T419329~}Obj
+Y{es}D{elete}~{T419329~}PHRASE
+Y{es}D{elete}~{T419329~}ICON
+Y{es}C{opy}LTX/LTX.OBJ
+~{T419329~}Obj
+C{opy}LTX/ICON.BIN
+~{T419329~}ICON
+Q{uit}
+${                                                                          }
+R{un}Alert
+LTX/ALERTS.TEXT
+~{T419329~}
+$ENDEXEC

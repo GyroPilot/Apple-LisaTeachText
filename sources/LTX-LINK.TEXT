@@ -1,0 +1,18 @@
+$EXEC
+${==========================================================================}
+${ LTX-LINK.TEXT -- link LisaTeachText.  Intrinsic units (QuickDraw, the   }
+${ WM units, WmlSb, AlertMgr, SysCall ...) are NOT named: the linker finds }
+${ them through INTRINSIC.LIB.  Same recipe as LFT-LINK.                   }
+${==========================================================================}
+F{ilemgr}D{elete}LTX/LTX.OBJ  Y{es}
+        Q{uit}
+${                                                                          }
+L{inker}LTX/MAIN.OBJ
+LTX/GLOBALS.OBJ
+IOSPASLIB.OBJ
+SYS1LIB.OBJ
+SYS2LIB.OBJ
+{end of the input list - this comment-only line is the blank answer}
+{no listing file - second blank answer}
+LTX/LTX.OBJ
+$ENDEXEC

@@ -1,0 +1,1173 @@
+program LisaTeachText;
+
+{ LTX-MAIN.TEXT -- LisaTeachText  ***  1.0  ***                          }
+{ 1.0    03-Dec-2026  RELEASE: REV A as it passed on Tim's Lisa 2/10.   }
+{                      Scan renamed ScanDisk: the Workshop Linker said  }
+{                      "Duplicate definition of Unit Name: SCAN" (an    }
+{                      intrinsic unit routine); the PC linker did not. }
+{ REV A  03-Dec-2026  First build (PC cross-compiler first, then LisaEm). }
+{                                                                        }
+{ THIS LINE IS THE VERSION CHECK.  The authoritative constant is        }
+{ ltxVersion in LTX-GLOBALS.TEXT; keep the two in step.                  }
+{                                                                        }
+{ Tool 419329.  Skeleton: LFT-MAIN REV D (LisaFetch): the callbacks, the }
+{ event loop and Initialize.  The scroll bar: TTL-MAIN 1.1 REV F         }
+{ (WmlSb, the Calculator's way).  The reader: TTL-FILE 1.1 (Workshop     }
+{ text pages, DLE runs), rewritten to hand out characters so a long line }
+{ is wrapped instead of cut.                                             }
+{                                                                        }
+{ WHAT IT DOES                                                           }
+{   Opened from its icon, it lists the text files on its own disk (names }
+{   ending in .TEXT or .TXT, or holding README).  One file whose name    }
+{   holds READ, or the only text file, opens at once; otherwise a letter }
+{   or a click picks one.  The file is shown with its long lines wrapped }
+{   at a space to the width of the window.  A Workshop text file (a      }
+{   1,024-byte header page, pages of CR-ended lines filled with nulls,   }
+{   DLE runs of spaces) and a plain file from a PC (LF, CR LF or CR line }
+{   ends, no header page) both read.  A tab goes to the next column of   }
+{   8.  Nothing is ever written: no printing, no editing.                }
+{   Keys: space or N next page, B previous page, RETURN one line down,   }
+{   BACKSPACE one line up, T top, E end, O another file, ? help.         }
+
+uses (*$U HwInt.obj *)     HwInt,          { Timer: the scroll bar's repeat wait }
+     (*$U UnitStd.obj *)   UnitStd,
+     (*$U UnitHz.obj *)    UnitHz,
+     (*$U Storage.obj *)   Storage,
+     (*$U QuickDraw.obj *) QuickDraw,
+     (*$U Fontmgr.obj *)   FontMgr,
+     (*$U SysCall.obj *)   SysCall,
+     (*$U wm.events.obj *) Events,
+     (*$U wm.folders.obj *) Folders,
+     (*$U wm.menus.obj *)  Menus,
+     (*$U AlertMgr.obj *)  AlertMgr,
+     (*$U WMLstd.obj *)    WMLstd,
+     (*$U WMlCrs.obj *)    WMLCrs,
+     (*$U WMlsb.obj *)     WMLSb,
+     (*$U FilerComm.obj *) FilerComm,
+     (*$U LTX/GLOBALS.OBJ *) LtxGlobals;
+
+var
+   termErr : integer;
+   sbList  : TSbList;         { the scroll bar list of this tool }
+   hsbV    : THSb;            { ... and its one bar }
+   sbAct   : boolean;         { the window is the active one }
+
+{------------------------------------------------------------------------}
+{ The three required callbacks.                                          }
+{------------------------------------------------------------------------}
+
+function OutOfHeapSpace (hz : THz; bytesNeeded : integer) : integer;
+begin
+   OutOfHeapSpace := 0
+end;
+
+procedure AlertFailed;
+var err : integer;
+begin
+   if initing then begin
+      TellFiler(err, initFailed, noMemory, nil);
+      Halt
+   end
+end;
+
+procedure LastWishes (environPtr : p_env_blk; excepDataPtr : p_ex_data);
+begin
+   ImDying;
+   Halt
+end;
+
+{------------------------------------------------------------------------}
+{ Menus and small helpers.                                               }
+{------------------------------------------------------------------------}
+
+procedure PutUpMenus;
+var m : integer;
+begin
+   ClearMenuBar;
+   for m := mFile to lastBarMenu do
+      InsertMenu(myMenus[m], 0);
+   DrawMenuBar
+end;
+
+procedure NumStr (n : longint; var t : Str255);
+{ 1048576 -> 1,048,576 (TTL TiNum with commas). }
+var tmp : string[1];
+    d, k : integer;
+begin
+   if n <= 0 then
+      t := '0'
+   else begin
+      t := '';
+      k := 0;
+      while n > 0 do begin
+         if (k > 0) and (k mod 3 = 0) then
+            t := concat(',', t);
+         d := n mod 10;
+         tmp := '0';
+         tmp[1] := chr(ord('0') + d);
+         t := concat(tmp, t);
+         n := n div 10;
+         k := k + 1
+      end
+   end
+end;
+
+procedure UpStr (var s : Str255);
+var i : integer;
+begin
+   for i := 1 to length(s) do
+      if (s[i] >= 'a') and (s[i] <= 'z') then
+         s[i] := chr(ord(s[i]) - 32)
+end;
+
+function EndsIn (var s : Str255; t : StatStr) : boolean;
+{ s (already upper case) ends in t. }
+begin
+   EndsIn := false;
+   if length(s) >= length(t) then
+      if copy(s, length(s) - length(t) + 1, length(t)) = t then
+         EndsIn := true
+end;
+
+{------------------------------------------------------------------------}
+{ The reader: bytes of the open file, a page at a time.                  }
+{------------------------------------------------------------------------}
+
+procedure RdPage;
+{ The page that starts at rdBase into rdBuf. }
+var did : longint;
+    ec, schEc : integer;
+begin
+   rdLen := 0;
+   rdAt := 0;
+   if not rdOpen then begin
+      rdEnd := true;
+      exit(RdPage)
+   end;
+   did := 0;
+   Sched_Class(schEc, false);
+   READ_DATA(ec, rdRef, ord4(@rdBuf[0]), pgSz, did, absolute, rdBase);
+   Sched_Class(schEc, true);
+   if (ec > 0) and (ec <> 848) then
+      rdEc := ec;
+   if did <= 0 then
+      rdEnd := true
+   else begin
+      rdLen := did;
+      if did < pgSz then rdEnd := true
+   end
+end;
+
+function RdPos : longint;
+begin
+   RdPos := rdBase + rdAt
+end;
+
+procedure RdSeek (at : longint);
+begin
+   if (at >= rdBase) and (at < rdBase + rdLen) then
+      rdAt := at - rdBase
+   else begin
+      rdBase := at;
+      rdLen := 0;
+      rdAt := 0;
+      rdEnd := false
+   end
+end;
+
+function RdByte : integer;
+{ The next byte, 0..255; -1 at the end of the file. }
+var b : integer;
+begin
+   if rdAt >= rdLen then begin
+      if rdEnd then begin
+         RdByte := -1;
+         exit(RdByte)
+      end;
+      rdBase := rdBase + rdLen;
+      RdPage;
+      if rdLen = 0 then begin
+         rdEnd := true;
+         RdByte := -1;
+         exit(RdByte)
+      end
+   end;
+   b := rdBuf[rdAt];
+   if b < 0 then b := b + 256;
+   rdAt := rdAt + 1;
+   RdByte := b
+end;
+
+function NextCh : integer;
+{ The next character of the text: 32..255, 9 for a tab, -2 at the end of }
+{ a line, -1 at the end of the file.  Nulls (page fill) are skipped; a   }
+{ DLE (16) and a count byte stand for count - 32 spaces; LF, CR LF and  }
+{ CR each end a line; other control bytes are dropped.                  }
+var b, k : integer;
+    got : boolean;
+begin
+   got := false;
+   NextCh := -1;
+   repeat
+      if dlePend > 0 then begin
+         dlePend := dlePend - 1;
+         NextCh := 32;
+         got := true
+      end
+      else begin
+         b := RdByte;
+         if b < 0 then
+            got := true                  { NextCh is -1 }
+         else if b = 0 then
+            { page fill }
+         else if b = 13 then begin
+            prevCR := true;
+            NextCh := -2;
+            got := true
+         end
+         else if b = 10 then begin
+            if prevCR then
+               prevCR := false           { the LF of a CR LF }
+            else begin
+               NextCh := -2;
+               got := true
+            end
+         end
+         else begin
+            prevCR := false;
+            if b = 16 then begin
+               k := RdByte;
+               if k > 32 then dlePend := k - 32
+            end
+            else if b = 9 then begin
+               NextCh := 9;
+               got := true
+            end
+            else if (b >= 32) and (b <> 127) then begin
+               NextCh := b;
+               got := true
+            end
+         end
+      end
+   until got
+end;
+
+function Enc (p : longint; cr, ct : boolean) : longint;
+{ Where a display line starts: the byte, the CR state, and whether it   }
+{ continues a wrapped line (its leading spaces are skipped).            }
+var v : longint;
+begin
+   v := p * 4;
+   if cr then v := v + 2;
+   if ct then v := v + 1;
+   Enc := v
+end;
+
+procedure SetCode (code : longint);
+begin
+   RdSeek(code div 4);
+   prevCR := ((code div 2) mod 2) = 1;
+   layCont := (code mod 2) = 1;
+   dlePend := 0
+end;
+
+procedure LayLine (var s : Str255; var nextCode : longint; var hitEnd : boolean);
+{ One display line from where the reader stands: characters until the   }
+{ line ends or the next would pass textW.  Then the line is cut after   }
+{ its last space (the word goes to the next line), or, with no space in }
+{ it, at that character.  nextCode = where the next display line starts. }
+var n, w, c, k, lastSp, cw : integer;
+    spCode, bPos : longint;
+    bCR, lead, done : boolean;
+begin
+   s[0] := chr(lineCap);                { room first: the characters go in by index }
+   n := 0;
+   w := 0;
+   lastSp := 0;
+   spCode := 0;
+   hitEnd := false;
+   lead := layCont;
+   done := false;
+   nextCode := Enc(RdPos, prevCR, false);
+   while not done do begin
+      bPos := RdPos;
+      bCR := prevCR;
+      c := NextCh;
+      if c = -1 then begin
+         hitEnd := true;
+         nextCode := Enc(RdPos, prevCR, false);
+         done := true
+      end
+      else if c = -2 then begin
+         nextCode := Enc(RdPos, prevCR, false);
+         done := true
+      end
+      else if lead and ((c = 32) or (c = 9)) then
+         { a wrapped line does not start with spaces }
+      else begin
+         lead := false;
+         if c = 9 then begin
+            k := 8 - (n mod 8);
+            c := 32
+         end
+         else
+            k := 1;
+         while (k > 0) and (not done) do begin
+            cw := cwTab[c];
+            if ((w + cw > textW) and (n > 0)) or (n >= lineCap) then begin
+               done := true;
+               if c = 32 then
+                  nextCode := Enc(RdPos, prevCR, true)
+               else if lastSp > 0 then begin
+                  n := lastSp - 1;
+                  nextCode := spCode
+               end
+               else
+                  nextCode := Enc(bPos, bCR, true)
+            end
+            else begin
+               n := n + 1;
+               s[n] := chr(c);
+               w := w + cw;
+               if c = 32 then begin
+                  lastSp := n;
+                  spCode := Enc(RdPos, prevCR, true)
+               end;
+               k := k - 1
+            end
+         end
+      end
+   end;
+   s[0] := chr(n)
+end;
+
+{------------------------------------------------------------------------}
+{ The files on this disk.                                                }
+{------------------------------------------------------------------------}
+
+procedure ScanDisk;
+{ The text files in this disk's OS directory, in a sorted list of at    }
+{ most maxFiles: names holding READ first, then by name (upper case).   }
+{ A Workshop disk has hundreds of text files: the list keeps the first  }
+{ maxFiles in that order, so a read-me is never the one left out.       }
+var path : pathname;
+    prefix, entry : e_name;
+    ec, schEc, guard, j, at : integer;
+    e, k : Str255;
+    want, going : boolean;
+begin
+   lsN := 0;
+   lsMore := false;
+   path := myVol;
+   if length(path) > 1 then
+      if path[length(path)] = '-' then
+         path := copy(path, 1, length(path) - 1);
+   prefix := '';
+   entry := '';
+   Sched_Class(schEc, false);
+   RESET_CATALOG(ec, path);
+   Sched_Class(schEc, true);
+   if ec > 0 then
+      exit(ScanDisk);
+   guard := 0;
+   repeat
+      Sched_Class(schEc, false);
+      GET_NEXT_ENTRY(ec, prefix, entry);
+      Sched_Class(schEc, true);
+      if (ec <= 0) and (length(entry) > 0) then begin
+         e := entry;
+         UpStr(e);
+         want := false;
+         if e[1] <> chr(123) then         { not a tool or document file of the desktop (open brace) }
+            if EndsIn(e, '.TEXT') or EndsIn(e, '.TXT') or (pos('README', e) > 0) or (e = 'READ.ME') then
+               want := true;
+         if want then begin
+            if pos('READ', e) > 0 then k := concat('0', e) else k := concat('1', e);
+            at := lsN + 1;                { its place: after every key not greater }
+            going := true;
+            while going do
+               if at <= 1 then going := false
+               else if lsKey[at - 1] > k then at := at - 1
+               else going := false;
+            if at <= maxFiles then begin
+               if lsN = maxFiles then
+                  lsMore := true          { the last one drops off }
+               else
+                  lsN := lsN + 1;
+               for j := lsN downto at + 1 do begin
+                  lsKey[j] := lsKey[j - 1];
+                  lsName[j] := lsName[j - 1]
+               end;
+               lsKey[at] := k;
+               lsName[at] := entry
+            end
+            else
+               lsMore := true
+         end
+      end;
+      guard := guard + 1
+   until (ec > 0) or (guard >= 2000)
+end;
+
+function PickAuto : integer;
+{ The file to open at once: the one whose name holds READ, or the only  }
+{ text file.  0 = show the list.                                        }
+var i, k, n : integer;
+    e : Str255;
+begin
+   k := 0;
+   n := 0;
+   for i := 1 to lsN do begin
+      e := lsName[i];
+      UpStr(e);
+      if pos('READ', e) > 0 then begin
+         n := n + 1;
+         k := i
+      end
+   end;
+   if n = 1 then
+      PickAuto := k
+   else if lsN = 1 then
+      PickAuto := 1
+   else
+      PickAuto := 0
+end;
+
+{------------------------------------------------------------------------}
+{ The window.                                                            }
+{------------------------------------------------------------------------}
+
+procedure Measure;
+{ Line height, body lines and text width for the window's font. }
+var fi : FontInfo;
+    c : integer;
+begin
+   SetPort(myWindow);
+   GetFontInfo(fi);
+   lineH := fi.ascent + fi.descent + fi.leading + 2;
+   if lineH < 12 then lineH := 12;
+   ascH := fi.ascent;
+   bodyMax := (myWindow^.portRect.bottom - headH - 6) div lineH;
+   if bodyMax < 3 then bodyMax := 3;
+   textW := myWindow^.portRect.right - leftM - dhSbox - 6;
+   if textW < 100 then textW := 100;
+   for c := 0 to 255 do
+      cwTab[c] := CharWidth(chr(c))
+end;
+
+function MaxTop : integer;
+begin
+   if dlN > bodyMax then
+      MaxTop := dlN - bodyMax + 1
+   else
+      MaxTop := 1
+end;
+
+procedure SbBox (var r : Rect);
+{ The right 24 pixels of the window, one pixel out over its frame. }
+begin
+   with myWindow^.portRect do
+      SetRect(r, right + 1 - dhSbox, top - 1, right + 1, bottom + 1)
+end;
+
+procedure SbDraw;
+{ The scroll bar, its thumb where vwTop is.  A file of one screen has a }
+{ bar without arrows; an inactive window an empty strip; the list none. }
+var r : Rect;
+    c : longint;
+begin
+   if myWindow = nil then
+      exit(SbDraw);
+   SetPort(myWindow);
+   ClipRect(myWindow^.portRect);
+   SbBox(r);
+   SetSbRect(hsbV, r);
+   if showing <> shView then begin
+      EraseRect(r);
+      exit(SbDraw)
+   end;
+   if dlN > bodyMax then begin
+      SetSbIcons(hsbV, [iconArwA, iconPagA, iconThumb, iconPagB, iconArwB]);
+      c := (ord4(vwTop - 1) * 1000) div (dlN - bodyMax);
+      if c < 0 then c := 0;
+      if c > 1000 then c := 1000;
+      SetThumb(hsbV, c)
+   end
+   else
+      SetSbIcons(hsbV, []);
+   if sbAct then
+      PaintSb(hsbV)
+   else
+      EraseSb(hsbV)
+end;
+
+procedure DrawHead;
+{ The head row: the file's name at the left, the lines shown at the right. }
+var r : Rect;
+    t, t1, t2, t3 : Str255;
+    last : integer;
+begin
+   SetPort(myWindow);
+   ClipRect(myWindow^.portRect);
+   r := myWindow^.portRect;
+   r.bottom := headH + 1;
+   r.right := r.right - dhSbox;
+   EraseRect(r);
+   if showing = shView then begin
+      MoveTo(leftM, 4 + ascH);
+      DrawString(curName);
+      last := vwTop + bodyMax - 1;
+      if last > dlN then last := dlN;
+      if dlN = 0 then
+         t := 'empty'
+      else begin
+         NumStr(vwTop, t1);
+         NumStr(last, t2);
+         NumStr(dlN, t3);
+         t := concat('lines ', t1, ' to ', t2, ' of ', t3);
+         if dlCut then
+            t := concat(t, ' (the first lines only)')
+      end;
+      MoveTo(r.right - 8 - StringWidth(t), 4 + ascH);
+      DrawString(t)
+   end
+   else begin
+      MoveTo(leftM, 4 + ascH);
+      if lsN > 0 then
+         DrawString('Text files on this disk: press a letter, or click a name.')
+      else
+         DrawString('LisaTeachText')
+   end;
+   MoveTo(0, headH);
+   LineTo(r.right, headH)
+end;
+
+procedure DrawBody;
+{ The text lines from vwTop down. }
+var r : Rect;
+    i, k : integer;
+    s : Str255;
+    nc : longint;
+    he : boolean;
+begin
+   SetPort(myWindow);
+   ClipRect(myWindow^.portRect);
+   r := myWindow^.portRect;
+   r.top := headH + 1;
+   r.right := r.right - dhSbox;
+   EraseRect(r);
+   if dlN = 0 then begin
+      MoveTo(leftM, headH + 4 + ascH);
+      DrawString('This file is empty.')
+   end;
+   for i := 0 to bodyMax - 1 do begin
+      k := vwTop + i;
+      if k <= dlN then begin
+         SetCode(dlCode[k]);
+         LayLine(s, nc, he);
+         MoveTo(leftM, headH + 4 + ascH + i * lineH);
+         DrawString(s)
+      end
+   end
+end;
+
+procedure DrawList;
+{ The text files on this disk, A to Z, in two columns. }
+var r : Rect;
+    i, rows, col, row, x : integer;
+    t : Str255;
+    tmp : string[1];
+begin
+   SetPort(myWindow);
+   ClipRect(myWindow^.portRect);
+   r := myWindow^.portRect;
+   r.top := headH + 1;
+   r.right := r.right - dhSbox;
+   EraseRect(r);
+   rows := bodyMax - 2;
+   if lsN = 0 then begin
+      MoveTo(leftM, headH + 4 + ascH);
+      DrawString('There is no text file on this disk.');
+      MoveTo(leftM, headH + 4 + ascH + lineH * 2);
+      DrawString('LisaTeachText shows a text file from the disk it is on: a name that ends');
+      MoveTo(leftM, headH + 4 + ascH + lineH * 3);
+      DrawString('in .TEXT or .TXT, or holds README.  Put the read-me on the same disk as');
+      MoveTo(leftM, headH + 4 + ascH + lineH * 4);
+      DrawString('LisaTeachText, then press O to look again.')
+   end;
+   for i := 1 to lsN do begin
+      col := (i - 1) div rows;
+      row := (i - 1) mod rows;
+      if col = 0 then x := leftM else x := 360;
+      tmp := 'A';
+      tmp[1] := chr(ord('A') + i - 1);
+      t := concat(tmp, '   ', lsName[i]);
+      MoveTo(x, headH + 4 + ascH + row * lineH);
+      DrawString(t)
+   end;
+   if lsMore then begin
+      MoveTo(leftM, headH + 4 + ascH + (bodyMax - 2) * lineH);
+      DrawString('More text files are on this disk than this list holds (26).')
+   end;
+   if length(note) > 0 then begin
+      MoveTo(leftM, headH + 4 + ascH + (bodyMax - 1) * lineH);
+      DrawString(note)
+   end
+end;
+
+procedure DrawShow;
+{ Repaint the whole window.  ClipRect after SetPort: InstallTool's     }
+{ default rectangle is smaller than our window (LOS note 76).           }
+begin
+   if myWindow = nil then
+      exit(DrawShow);
+   SetPort(myWindow);
+   ClipRect(myWindow^.portRect);
+   EraseRect(myWindow^.portRect);
+   DrawHead;
+   if showing = shView then
+      DrawBody
+   else
+      DrawList;
+   SbDraw
+end;
+
+procedure ShowView;
+{ After a scroll: the head, the lines, the thumb. }
+begin
+   if myWindow = nil then
+      exit(ShowView);
+   DrawHead;
+   DrawBody;
+   SbDraw
+end;
+
+procedure MoveTop (t : integer);
+begin
+   if showing <> shView then
+      exit(MoveTop);
+   if t > MaxTop then t := MaxTop;
+   if t < 1 then t := 1;
+   if t <> vwTop then begin
+      vwTop := t;
+      ShowView
+   end
+end;
+
+{------------------------------------------------------------------------}
+{ Opening a file.                                                        }
+{------------------------------------------------------------------------}
+
+procedure CloseFile;
+var ec, schEc : integer;
+begin
+   if rdOpen then begin
+      Sched_Class(schEc, false);
+      CLOSE_OBJECT(ec, rdRef);
+      Sched_Class(schEc, true)
+   end;
+   rdOpen := false
+end;
+
+procedure BuildIndex;
+{ Lay the whole file once and keep where each display line starts. }
+var code, nc : longint;
+    s : Str255;
+    he, cont, done : boolean;
+begin
+   dlN := 0;
+   dlCut := false;
+   code := Enc(rdStart, false, false);
+   done := false;
+   while not done do begin
+      SetCode(code);
+      cont := layCont;
+      LayLine(s, nc, he);
+      if not ((length(s) = 0) and (cont or he)) then begin
+         if dlN >= maxDL then begin
+            dlCut := true;
+            done := true
+         end
+         else begin
+            dlN := dlN + 1;
+            dlCode[dlN] := code
+         end
+      end;
+      if he or (nc <= code) then
+         done := true;
+      code := nc
+   end
+end;
+
+procedure OpenPick (i : integer);
+{ Open file i of the list and show it. }
+var path : pathname;
+    ec, schEc, ref, b, k, nl : integer;
+    e, t : Str255;
+begin
+   CloseFile;
+   note := '';
+   curName := lsName[i];
+   path := concat(myVol, curName);
+   Sched_Class(schEc, false);
+   OPEN(ec, path, ref, [DRead]);
+   Sched_Class(schEc, true);
+   if ec > 0 then begin
+      NumStr(ec, t);
+      note := concat(curName, ' could not be opened (OS error ', t, ').');
+      showing := shList;
+      DrawShow;
+      exit(OpenPick)
+   end;
+   rdRef := ref;
+   rdOpen := true;
+   rdEc := 0;
+   rdBase := 0;
+   rdLen := 0;
+   rdAt := 0;
+   rdEnd := false;
+   { A Workshop text file starts with a header page: its first byte is a }
+   { null, or (a .TEXT name) its first full page holds no line end.      }
+   rdStart := 0;
+   RdSeek(0);
+   b := RdByte;
+   if b = 0 then
+      rdStart := pgSz
+   else if b > 0 then begin
+      e := curName;
+      UpStr(e);
+      if EndsIn(e, '.TEXT') and (rdLen = pgSz) then begin
+         nl := 0;
+         for k := 0 to pgSz - 1 do
+            if (rdBuf[k] = 13) or (rdBuf[k] = 10) then nl := nl + 1;
+         if nl = 0 then rdStart := pgSz
+      end
+   end;
+   { a word while the file is laid out }
+   showing := shView;
+   dlN := 0;
+   vwTop := 1;
+   SetPort(myWindow);
+   ClipRect(myWindow^.portRect);
+   EraseRect(myWindow^.portRect);
+   MoveTo(leftM, 4 + ascH);
+   t := concat('Reading ', curName, ' ...');
+   DrawString(t);
+   BuildIndex;
+   vwTop := 1;
+   DrawShow
+end;
+
+procedure ShowList;
+{ Look at the disk again and show the list (O). }
+begin
+   CloseFile;
+   ScanDisk;
+   showing := shList;
+   DrawShow
+end;
+
+procedure StartUp;
+{ At open: the list, or the read-me at once. }
+var k : integer;
+begin
+   note := '';
+   ScanDisk;
+   k := PickAuto;
+   if k > 0 then
+      OpenPick(k)
+   else begin
+      showing := shList;
+      DrawShow
+   end
+end;
+
+{------------------------------------------------------------------------}
+{ Mouse and keys.                                                        }
+{------------------------------------------------------------------------}
+
+procedure SbClick (pt : Point);
+{ A mouse-down in the scroll bar: the thumb is dragged (thousandths), an }
+{ arrow moves one line, a page box a page less one line.  Held down, it  }
+{ waits 0.4 s, then repeats: a line every 60 ms, a page every 250 ms.    }
+{ (REV A in LisaEm: with no wait a click moved 4 lines or 3 pages.  On  }
+{ the real 2/10 one click moves one line, held it repeats: 3 Dec.)      }
+var hsb : THSb;
+    icon : TIcon;
+    c : TC;
+    range, newTop : integer;
+    t0, wait : longint;
+
+   procedure Step;
+   begin
+      newTop := vwTop;
+      if icon = iconArwA then newTop := vwTop - 1
+      else if icon = iconArwB then newTop := vwTop + 1
+      else if (icon = iconPagA) or (icon = iconGryA) then newTop := vwTop - (bodyMax - 1)
+      else newTop := vwTop + (bodyMax - 1);
+      if newTop > range + 1 then newTop := range + 1;
+      if newTop < 1 then newTop := 1;
+      if newTop <> vwTop then begin
+         vwTop := newTop;
+         ShowView;
+         if (icon <> iconGryA) and (icon <> iconGryB) then
+            PaintArw(hsb, icon, true)
+      end
+   end;
+
+begin
+   if dlN <= bodyMax then
+      exit(SbClick);
+   SetPort(myWindow);
+   ClipRect(myWindow^.portRect);
+   if not FSbHit(sbList, pt, hsb, icon) then
+      exit(SbClick);
+   range := dlN - bodyMax;
+   if icon = iconThumb then begin
+      DragThumb(hsb, pt, c);
+      SetThumb(hsb, c);
+      vwTop := 1 + (ord4(c) * range + 500) div 1000;
+      ShowView
+   end
+   else if (icon = iconGryA) or (icon = iconGryB) then begin
+      Step;                             { the gray above or below the thumb: a page, as on the Mac }
+      wait := 400;
+      t0 := Timer;
+      while StillDown do
+         if Timer - t0 >= wait then begin
+            Step;
+            t0 := Timer;
+            wait := 250
+         end
+   end
+   else if (icon = iconArwA) or (icon = iconArwB) or (icon = iconPagA) or (icon = iconPagB) then begin
+      PaintArw(hsb, icon, true);
+      Step;
+      wait := 400;
+      t0 := Timer;
+      while StillDown do
+         if Timer - t0 >= wait then begin
+            Step;
+            t0 := Timer;
+            if (icon = iconPagA) or (icon = iconPagB) then wait := 250 else wait := 60
+         end;
+      PaintArw(hsb, icon, false)
+   end
+end;
+
+procedure ListClick (pt : Point);
+{ A click on a name in the list opens it. }
+var rows, row, col, i : integer;
+begin
+   rows := bodyMax - 2;
+   if pt.v < headH + 4 then
+      exit(ListClick);
+   row := (pt.v - headH - 4) div lineH;
+   if row >= rows then
+      exit(ListClick);
+   if pt.h < 360 then col := 0 else col := 1;
+   i := col * rows + row + 1;
+   if (i >= 1) and (i <= lsN) then
+      OpenPick(i)
+end;
+
+procedure PlainKey (ch : char);
+{ Keys without the Apple key. }
+var i : integer;
+begin
+   if ch = '?' then
+      NoteAlert(allAlerts, alrtHelp)
+   else if showing = shList then begin
+      if (ch >= 'a') and (ch <= 'z') then
+         ch := chr(ord(ch) - 32);
+      if (ch >= 'A') and (ch <= 'Z') then begin
+         i := ord(ch) - ord('A') + 1;
+         if i <= lsN then
+            OpenPick(i)
+      end
+   end
+   else if showing = shView then begin
+      if (ch = ' ') or (ch = 'n') or (ch = 'N') then MoveTop(vwTop + bodyMax - 1)
+      else if (ch = 'b') or (ch = 'B') then MoveTop(vwTop - (bodyMax - 1))
+      else if ch = chr(13) then MoveTop(vwTop + 1)
+      else if ch = chr(8) then MoveTop(vwTop - 1)
+      else if (ch = 't') or (ch = 'T') then MoveTop(1)
+      else if (ch = 'e') or (ch = 'E') then MoveTop(MaxTop)
+      else if (ch = 'o') or (ch = 'O') then ShowList
+   end
+end;
+
+{------------------------------------------------------------------------}
+{ Window.                                                                }
+{------------------------------------------------------------------------}
+
+procedure doUpdateEvent (normal : boolean; window : WindowPtr);
+begin
+   if normal then BeginUpdate(window);
+   DrawShow;
+   if normal then EndUpdate(window)
+end;
+
+procedure InitNewDoc (window : WindowPtr);
+begin
+   myWindow := window;
+   TakeWindow(myWindow);
+   FolderSize(myWindow, winW, winH, false);
+   SetPort(myWindow);
+   ClipRect(myWindow^.portRect);        { FolderSize left the clip at the stationery's size }
+   ValidRect(myWindow^.portRect);
+
+   Measure;
+   if activeFolder = myWindow then begin
+      PutUpMenus;
+      sbAct := true
+   end;
+   StartUp
+end;
+
+procedure DoFilerEvent;
+var wantsOpen : boolean;
+begin
+   HandleFilerOp(wantsOpen);
+   if wantsOpen then
+      InitNewDoc(theEvent.who)
+end;
+
+{------------------------------------------------------------------------}
+{ Commands and events.                                                   }
+{------------------------------------------------------------------------}
+
+procedure MenuCommand (menu, item : integer);
+var err : integer;
+begin
+   case menu of
+
+      mFile :
+         case item of
+            miAsideAll : DoFilingCmd(cmdClosAll);
+            miAside    : DoFilingCmd(cmdClose);
+            miPutAway  :
+               begin
+                  CloseFile;
+                  TellFiler(err, docClosd, docPutBack, myWindow);
+                  myWindow := nil
+               end;
+         end;
+
+      mRead :
+         case item of
+            miOther : ShowList;
+            miNext  : MoveTop(vwTop + bodyMax - 1);
+            miPrev  : MoveTop(vwTop - (bodyMax - 1));
+            miTop   : MoveTop(1);
+            miEnd   : MoveTop(MaxTop);
+         end;
+
+      mHelp :
+         case item of
+            miHelpUse : NoteAlert(allAlerts, alrtHelp);
+         end;
+
+      mVer :
+         case item of
+            miAbout : NoteAlert(allAlerts, alrtAbou);
+         end;
+
+   end
+end;
+
+procedure ProcessTheEvent;
+var theMenu, theItem : integer;
+begin
+   case theEvent.what of
+
+      buttonDown :
+         if theEvent.who = menuFolder then begin
+            MenuSelect(theEvent.where, theMenu, theItem);
+            if (theMenu <> 0) and (theItem <> 0) then
+               MenuCommand(theMenu, theItem);
+            HiLiteMenu(0)
+         end
+         else if (theEvent.who = myWindow) and (myWindow <> nil) then begin
+            if showing = shView then
+               SbClick(theEvent.where)
+            else if showing = shList then
+               ListClick(theEvent.where)
+         end;
+
+      buttonUp :
+         ;
+
+      keyDown :
+         if (theEvent.who = myWindow) and (myWindow <> nil) then begin
+            if theEvent.appleKey then begin
+               MenuKey(theEvent.ascii, theMenu, theItem);
+               if theMenu <> 0 then begin
+                  HiLiteMenu(theMenu);
+                  MenuCommand(theMenu, theItem);
+                  HiLiteMenu(0)
+               end
+            end
+            else
+               PlainKey(theEvent.ascii)
+         end;
+
+      folderActivate :
+         begin
+            TakeControl(theEvent, false, false);
+            PutUpMenus;
+            sbAct := true;
+            SbDraw
+         end;
+
+      folderDeactivate :
+         begin
+            sbAct := false;             { an inactive window shows no bar }
+            SbDraw;
+            GiveControl(theEvent)
+         end;
+
+      folderUpdate :
+         if theEvent.who = myWindow then
+            doUpdateEvent(true, theEvent.who)
+         else begin
+            BeginUpdate(theEvent.who);
+            EndUpdate(theEvent.who)
+         end;
+
+      folderMoved :
+         ;
+
+      filerEvent :
+         DoFilerEvent;
+
+      abortEvent, diedEvent, diskEvent, catalogEvent, nilEvent :
+         ;
+
+      otherwise
+
+   end
+end;
+
+{------------------------------------------------------------------------}
+{ Initialize.                                                            }
+{------------------------------------------------------------------------}
+
+procedure Initialize;
+var err      : integer;
+    schedErr : integer;
+    tmp1     : string[1];
+    pcInfo   : procinfoRec;
+    excName  : t_ex_name;
+    myPrefix : TParamAlert;
+    cutAt    : integer;
+    pt0      : Point;
+begin
+   initing := true;
+
+   excName := 'SYS_TERMINATE';
+   Declare_Excep_Hdl(err, excName, @LastWishes);
+   if err <> 0 then begin
+      TellFiler(err, initFailed, noMemory, nil);
+      halt
+   end;
+
+   toldToDie := false;
+   myWindow  := nil;
+   showing   := shNone;
+   note      := '';
+   lsN       := 0;
+   lsMore    := false;
+   curName   := '';
+   rdOpen    := false;
+   rdEc      := 0;
+   dlN       := 0;
+   dlCut     := false;
+   vwTop     := 1;
+   bodyMax   := 14;
+   lineH     := 16;
+   ascH      := 11;
+   textW     := 600;
+   prevCR    := false;
+   dlePend   := 0;
+   layCont   := false;
+
+   InitHeap(@myZone[0], @myZone[maxHeap], @OutOfHeapSpace);
+
+   Sched_Class(schedErr, false);
+   Info_Process(err, My_ID, pcInfo);
+   Sched_Class(schedErr, true);
+
+   cutAt := pos('}', pcInfo.progpathname);
+   if (cutAt = 0) or (cutAt > 40) then begin
+      TellFiler(err, initFailed, internalError, nil);
+      halt
+   end;
+   myPrefix := copy(pcInfo.progpathname, 1, cutAt);
+   { the device prefix alone: everything before the open-brace of the  }
+   { tool file set.  chr(123) is the open brace, built the SanName way. }
+   tmp1 := ' ';
+   tmp1[1] := chr(123);
+   cutAt := pos(tmp1, pcInfo.progpathname);
+   if (cutAt > 1) and (cutAt <= 33) then
+      myVol := copy(pcInfo.progpathname, 1, cutAt - 1)
+   else
+      myVol := '-#12-';                { defensive fallback: boot }
+
+   InitMP(theHeap, myPrefix, @AlertFailed, alertVerNum,
+          @myMenus[mFile], allAlerts, err);
+   if err > 0 then begin
+      TellFiler(err, initFailed, noMemory, nil);
+      halt
+   end;
+
+   InitWmlCrs(err);
+   if err <> 0 then begin
+      TellFiler(err, initFailed, noDiskSpace, nil);
+      halt
+   end;
+
+   InitWmlSb;                            { the scroll bar library, one bar }
+   InitSbList(sbList, theHeap);
+   SetPt(pt0, 0, 0);
+   hsbV := SbCreate(sbList, hsbNil, tyvhV, pt0, 0);
+   SetSbIcons(hsbV, [iconArwA, iconPagA, iconThumb, iconPagB, iconArwB]);
+   SetThumb(hsbV, 0);
+   sbAct := false;
+
+   SetPort(deskPort);
+
+   initing := false
+end;
+
+{------------------------------------------------------------------------}
+{ The main program -- two-phase loop, nothing to do when idle.           }
+{------------------------------------------------------------------------}
+
+begin { main program }
+
+   InitGraf(@thePort);
+   OpenWm;
+   Initialize;
+
+   repeat
+
+      while not (ImActive or toldToDie) do begin
+         GetEvent(theEvent);
+         ProcessTheEvent
+      end;
+
+      while ImActive and (not toldToDie) do begin
+         if EventAvail then begin
+            GetEvent(theEvent);
+            ProcessTheEvent
+         end
+         else
+            LetOthersRun
+      end;
+
+   until toldToDie;
+
+   CloseFile;
+   termErr := 0
+end.

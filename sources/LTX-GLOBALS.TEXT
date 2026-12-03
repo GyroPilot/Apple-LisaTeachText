@@ -1,0 +1,178 @@
+unit LtxGlobals;
+
+{ LTX-GLOBALS.TEXT -- LisaTeachText  ***  1.0  ***                       }
+{ 1.0    03-Dec-2026  RELEASE: REV A as it passed on Tim's Lisa 2/10    }
+{                      (one click on an arrow = one line); only the     }
+{                      version text changed.                            }
+{ REV A  03-Dec-2026  First build of LisaTeachText (tool 419329): a      }
+{                      read-me viewer, like TeachText on the Mac.  Opens }
+{                      a text file from its own disk in a window with a  }
+{                      scroll bar.  No printing, no editing.  Why (Tim,  }
+{                      3 Dec): a read-me on a Lisa disk today means a    }
+{                      LisaWrite document, LisaWrite is tied to a Lisa's }
+{                      serial number and not everyone has a copy.       }
+{                      Skeleton: LFT-GLOBALS REV D (LisaFetch).          }
+{                                                                        }
+{ State only.  The reader, the layout and the window are in LTX-MAIN.    }
+
+INTERFACE
+
+uses (*$U UnitStd.obj *)   UnitStd,
+     (*$U UnitHz.obj *)    UnitHz,
+     (*$U Storage.obj *)   Storage,
+     (*$U QuickDraw.obj *) QuickDraw,
+     (*$U Fontmgr.obj *)   FontMgr,
+     (*$U SysCall.obj *)   SysCall,
+     (*$U wm.events.obj *) Events,
+     (*$U wm.folders.obj *) Folders,
+     (*$U wm.menus.obj *)  Menus,
+     (*$U AlertMgr.obj *)  AlertMgr,
+     (*$U WMLstd.obj *)    WMLstd,
+     (*$U WMlCrs.obj *)    WMLCrs,
+     (*$U FilerComm.obj *) FilerComm;
+
+const
+   ltxVersion = 'LisaTeachText 1.0';
+
+   winW = 700;                { the window (TattleTale's size) }
+   winH = 300;
+   leftM = 10;                { left margin of the text }
+   headH = 22;                { the head row: file name, lines shown }
+   pgSz  = 1024;              { a Workshop text page }
+   maxDL = 3000;              { display lines kept in the index }
+   maxFiles = 26;             { text files in the list (A to Z) }
+   lineCap = 250;             { characters of one display line at most }
+
+   { what the window shows }
+   shNone = 0;
+   shList = 1;                { the list of text files on this disk }
+   shView = 2;                { a file }
+
+   { Menus.  A '-' separator COUNTS as an item position.                 }
+   mFile = 1;                 { "File/Print" }
+      miAsideAll = 1;
+      miAside    = 2;
+      { 3 is a separator }
+      miPutAway  = 4;
+
+   mRead = 2;                 { "Read" }
+      miOther = 1;            { Another Text File .../O }
+      { 2 is a separator }
+      miNext  = 3;            { Next Page/N }
+      miPrev  = 4;            { Previous Page/B }
+      miTop   = 5;            { Top/T }
+      miEnd   = 6;            { End/E }
+
+   mHelp = 3;                 { "Help" }
+      miHelpUse = 1;          { How to Use/? }
+
+   mVer = 4;                  { "Version" }
+      miAbout = 1;
+
+   lastBarMenu = 4;
+   lastMenu    = 4;
+
+   alertVerNum = 1;
+   alrtAbou   = 11;           { the About box }
+   alrtHelp   = 12;           { How to Use }
+
+   { Heap: the alert cache and the scroll bar list.  4,000 integers. }
+   maxHeap = 4000;
+
+type
+   StatStr = string[80];
+   LtName  = string[32];
+   LtKey   = string[33];      { 0 or 1 (READ first), then the name in upper case }
+   LtByte  = -128..127;
+
+var
+   theEvent  : EventRecord;
+   myWindow  : WindowPtr;
+   toldToDie : boolean;
+   initing   : boolean;
+   myMenus   : array [1..lastMenu] of MenuInfo;
+   allAlerts : TAlertFile;
+   myZone    : array [0..maxHeap] of integer;
+
+   myVol     : E_Name;        { the device this tool lives on, e.g. -#12- }
+   showing   : integer;       { shNone, shList, shView }
+   note      : StatStr;       { a line under the list (why a file did not open) }
+
+   { the text files on this disk }
+   lsN       : integer;
+   lsName    : array [1..maxFiles] of LtName;
+   lsKey     : array [1..maxFiles] of LtKey;
+   lsMore    : boolean;       { there were more than maxFiles }
+
+   { the file on show }
+   curName   : LtName;
+   rdRef     : integer;
+   rdOpen    : boolean;
+   rdEc      : integer;       { the last ecode of a read, 0 = none }
+   rdBuf     : array [0..1023] of LtByte;
+   rdBase    : longint;       { where the page in rdBuf starts in the file }
+   rdLen     : integer;       { bytes of it }
+   rdAt      : integer;       { the next byte to hand out }
+   rdEnd     : boolean;       { no page after this one }
+   rdStart   : longint;       { 1024 for a Workshop file (its header page), 0 for a plain one }
+   prevCR    : boolean;       { the last byte was a CR (an LF after it is skipped) }
+   dlePend   : integer;       { spaces still owed by a DLE pair }
+   layCont   : boolean;       { the line being laid continues a wrapped one }
+
+   { the display lines: where each one starts, as pos * 4 + CR * 2 + cont }
+   dlN       : integer;
+   dlCode    : array [1..maxDL] of longint;
+   dlCut     : boolean;       { the file had more lines than maxDL }
+
+   vwTop     : integer;       { the first display line in the window }
+   bodyMax   : integer;       { display lines in the window }
+   lineH     : integer;       { pixels per line }
+   ascH      : integer;       { the font's ascent }
+   textW     : integer;       { pixels a line may take }
+   cwTab     : array [0..255] of integer;   { CharWidth of each character, made once }
+
+procedure HandleFilerOp (var wantsOpen : boolean);
+
+
+IMPLEMENTATION
+
+procedure HandleFilerOp {var wantsOpen : boolean};
+var fx  : FilerExt;
+    err : integer;
+begin
+   wantsOpen := false;
+   GetAddParms(err, theEvent, fx);
+
+   case fx.theFlrOp of
+
+      fcNone :
+         wantsOpen := true;              { the user opened the tool }
+
+      fcResume :
+         TellFiler(err, docClosd, internalError, theEvent.who);
+
+      fcClose, fcSuspend, fcShred :
+         begin
+            if rdOpen then                 { set aside: the file goes; reopening reads it again }
+               CLOSE_OBJECT(err, rdRef);
+            rdOpen := false;
+            showing := shNone;
+            myWindow := nil;
+            TellFiler(err, docClosd, allOK, theEvent.who)
+         end;
+
+      fcCopy, fcPut :
+         TellFiler(err, docNotXfered, internalError, theEvent.who);
+
+      fcDfClose :
+         TellFiler(err, dfClosed, allOK, theEvent.who);
+
+      fcTerminate :
+         toldToDie := true;
+
+      otherwise
+
+   end
+end;
+
+end.

@@ -1,0 +1,16 @@
+$EXEC
+${==========================================================================}
+${ LTX-COMP.TEXT -- compile LisaTeachText: GLOBALS, then MAIN.             }
+${ REV A 03-Dec-2026  First build (from LFT-COMP).                         }
+${==========================================================================}
+F{ilemgr}D{elete}LTX/GLOBALS.OBJ  Y{es}
+        D{elete}LTX/MAIN.OBJ  Y{es}
+        Q{uit}
+${                                                                          }
+P{ascal Compile}LTX/GLOBALS.TEXT
+{no listing file - this comment-only line is the [RETURN] answer}
+LTX/GLOBALS.OBJ
+P{ascal Compile}LTX/MAIN.TEXT
+{no listing file}
+LTX/MAIN.OBJ
+$ENDEXEC

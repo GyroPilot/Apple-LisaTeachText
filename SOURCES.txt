@@ -1,0 +1,11 @@
+LisaTeachText 1.0 -- where its parts come from
+
+Apple's Lisa source (the Lisa_Source release, Computer History Museum):
+  APPS\APLW\aplw-UNITBOX           the scroll bar parts: TIcon = (iconNil, iconSkewer, iconArwA, iconPagA, iconGryA,
+                                   iconThumb, iconGryB, iconPagB, iconArwB); iconGryA/B = the gray above/below the thumb
+  APPS\APHP (the Calculator)       the WmlSb scroll bar calls (InitSbList, SbCreate, FSbHit, DragThumb, PaintArw)
+  LISA_OS\OS (source-fsprim)       RESET_CATALOG / GET_NEXT_ENTRY: a tool reads its disk's directory
+Workshop text files: a 1,024-byte header page, then 1,024-byte pages of CR-ended lines filled with nulls; DLE (16)
+  and a count byte stand for count - 32 spaces (TorZidan's LisaFileSystemTool, LisaOsTextFileSpecification).
+Tim O'Connor's own tools (github.com/GyroPilot): the skeleton of LisaFetch (event loop, filer callbacks), the scroll
+  bar and the text-file reader of Lisa TattleTale (its 1.1 test builds).

@@ -1,0 +1,83 @@
+; ==========================================================================
+;  LTX-ALERTS.TEXT -- phrase-file source for LisaTeachText (419329).
+;  Compiled by the Workshop 'Alert' tool into T419329PHRASE.
+;  Comments on their OWN lines; blank lines are STRUCTURAL; alert numbers
+;  ascend and 1 and 2 are REQUIRED; each section ends with a lone 0.
+; ==========================================================================
+;
+; REV A -- 03-Dec-2026: first build.  Four alerts, four menus.
+; 1.0   -- 03-Dec-2026: release; the About box names 1.0.
+; Cache bytes 4000 (see LFB-ALERTS: below the Alert tool's suggestion it
+; pauses for a key and eats the next line of the MAKE exec).
+; Menus are matched BY POSITION against the mi* constants in LTX-GLOBALS;
+; a '-' separator counts as a position.  No menu item starts with a digit.
+;
+; ---- FILE HEADER ---------------------------------------------------------
+1
+4
+4000
+?
+Wait
+Stop
+Note
+Caution
+Cancel
+OK
+
+; ==== ALERTS ==============================================================
+;
+1 note alert
+LisaTeachText could not find the message that belongs here.
+If you cannot proceed, mention the number ^N.
+
+2 stop alert
+LisaTeachText is having trouble reaching the disk that holds the tool.^L^L
+Put your documents away one at a time, or press the on-off button to
+save them all.
+
+11 note alert
+LisaTeachText 1.0   (3 December 2026)^L^L
+A read-me viewer, like TeachText on the Mac: shows a text file from the
+disk it is on, in a window with a scroll bar.  It never writes, prints
+or changes anything.^L^L
+Tool 419329.  T. O'Connor (bmwcyclist), 2026.
+
+12 note alert
+How to use LisaTeachText^L^L
+Put a text file on the same disk as LisaTeachText: a name that ends in
+.TEXT (a Workshop text file) or .TXT (plain text from a PC), or holds
+README.  Open LisaTeachText.  A read-me opens at once; when there are
+several text files, press a letter or click a name.^L^L
+Space or N: next page.  B: previous page.  RETURN: one line down.
+BACKSPACE: one line up.  T: top.  E: end.  O: another file.^L
+The scroll bar works as in the other Lisa tools.
+
+0
+
+; ==== MENUS ===============================================================
+;
+1
+File/Print
+Set Aside Everything
+Set Aside LisaTeachText
+-
+Save & Put Away
+
+2
+Read
+Another Text File .../O
+-
+Next Page/N
+Previous Page/B
+Top/T
+End/E
+
+3
+Help
+How to Use/?
+
+4
+Version
+About LisaTeachText
+
+0
